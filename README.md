@@ -1,0 +1,34 @@
+# Moto IconPack Pro
+
+Xposed module for **Motorola Hello UI Launcher (`com.motorola.launcher3`, Android 15–17)** that applies any standard third-party icon pack — **without hooking `system_server`** and **without relying on Motorola's limited `IconPacksActivity`**.
+
+## Features
+
+- **Universal `appfilter.xml` Engine:** Scans ADW, Nova, Apex, GO, Lawnchair, OnePlus, Next, Sony, LG, ASUS, and Motorola intents **plus** any installed APK containing `appfilter.xml` (`res/xml/appfilter.xml` or `assets/appfilter.xml`).
+- **Full Fallback Masking:** Applies `iconback` / `iconmask` / `iconupon` / `scale` deterministically to apps missing from the pack.
+- **Preserve Original Shape:** Skips `BaseIconFactory.normalizeAndWrapToAdaptiveIcon` for themed drawables so transparent/shapeless packs render without forced white/black boxes.
+- **Dynamic Calendar Icons:** Supports `<calendar component="..." prefix="..."/>` day-of-month icons.
+- **Automatic Icon Cache Refresh:** Appends the active pack and config version to `IconProvider.getSystemIconState()` so Launcher3 automatically rebuilds `app_icons.db` when restarting.
+- **Per-App Overrides:** Searchable picker with icon previews from `drawable.xml` / `appfilter.xml`.
+- **Custom Icon Scale:** `80%` to `125%`.
+
+## Module Scope (Vector / LSPosed)
+
+Enable **Moto IconPack Pro** and check:
+- `com.motorola.launcher3`
+
+No `system_server` scope or reboot is required.
+
+## Usage
+
+1. Install any Play Store icon pack.
+2. Open **Moto IconPack Pro**, select the icon pack, and adjust options if desired.
+3. Tap **Apply** → **Open Launcher Info** → **Force stop** once to refresh the launcher's icon cache.
+
+## Building
+
+```bash
+./build.sh
+```
+
+Or build automatically via **GitHub Actions** (`Build APK` workflow).

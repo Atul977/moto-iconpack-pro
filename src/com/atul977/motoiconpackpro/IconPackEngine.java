@@ -1,0 +1,642 @@
+package com.atul977.motoiconpackpro;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.content.res.AssetManager;
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
+
+import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserFactory;
+
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Universal appfilter.xml icon pack loader compatible with ADW, Nova, Apex, GO,
+ * Lawnchair, Niagara, OnePlus, Next, and virtually every Play Store icon pack.
+ */
+final class IconPackEngine {
+    private static final int MAX_ICON_PX = 256;
+
+    private static final String[] ICON_PACK_ACTIONS = new String[] {
+            "org.adw.launcher.THEMES",
+            "org.adw.launcher.icons.ACTION_PICK_ICON",
+            "com.novalauncher.THEME",
+            "com.gau.go.launcherex.theme",
+            "com.anddoes.launcher.THEME",
+            "com.teslacoilsw.launcher.THEME",
+            "com.fede.launcher.THEME_ICONPACK",
+            "ch.deletescape.lawnchair.ICONPACK",
+            "app.lawnchair.icons.THEMED_ICON",
+            "com.oneplus.iconpack",
+            "net.oneplus.launcher.icons.ACTION_PICK_ICON",
+            "com.lge.launcher2.THEME",
+            "com.sonyericsson.home.ICON_PACK",
+            "com.gtp.nextlauncher.theme",
+            "com.asus.launcher.THEME",
+            "com.motorola.personalize.THEME"
+    };
+
+    private static final ConcurrentHashMap<String, LoadedPack> CACHE = new ConcurrentHashMap<>();
+
+    static final class PackSummary {
+        final String packageName;
+        final String label;
+        final Drawable icon;
+        final int mappedCount;
+
+        PackSummary(String packageName, String label, Drawable icon, int mappedCount) {
+            this.packageName = packageName;
+            this.label = label;
+            this.icon = icon;
+            this.mappedCount = mappedCount;
+        }
+    }
+
+    static final class LoadedPack {
+        final String packageName;
+        final Resources resources;
+        final Map<String, String> exactComponents = new HashMap<>();
+        final Map<String, String> packageFallbacks = new HashMap<>();
+        final Map<String, String> calendarPrefixes = new HashMap<>();
+        final List<Bitmap> iconBacks = new ArrayList<>();
+        final List<String> allDrawables = new ArrayList<>();
+        Bitmap iconMask;
+        Bitmap iconUpon;
+        float fallbackScale = 1.0f;
+
+        LoadedPack(String packageName, Resources resources) {
+            this.packageName = packageName;
+            this.resources = resources;
+        }
+
+        boolean hasFallbackMask() {
+            return !iconBacks.isEmpty() || iconMask != null || iconUpon != null;
+        }
+    }
+
+    private IconPackEngine() {}
+
+    static void invalidateCache() {
+        CACHE.clear();
+    }
+
+    static List<PackSummary> discoverInstalledPacks(Context ctx) {
+        PackageManager pm = ctx.getPackageManager();
+        Set<String> candidatePkgs = new LinkedHashSet<>();
+
+        for (String action : ICON_PACK_ACTIONS) {
+            try {
+                List<ResolveInfo> list = pm.queryIntentActivities(new Intent(action), 0);
+                if (list != null) {
+                    for (ResolveInfo ri : list) {
+                        if (ri != null && ri.activityInfo != null && ri.activityInfo.packageName != null) {
+                            candidatePkgs.add(ri.activityInfo.packageName);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // Fallback scan: catch non-standard packs that expose appfilter.xml without ADW/Nova intent filters
+        try {
+            List<ApplicationInfo> apps = pm.getInstalledApplications(0);
+            for (ApplicationInfo ai : apps) {
+                if (ai == null || ai.packageName == null || candidatePkgs.contains(ai.packageName)) {
+                    continue;
+                }
+                if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) {
+                    continue;
+                }
+                if (hasAppFilter(pm, ai.packageName)) {
+                    candidatePkgs.add(ai.packageName);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        List<PackSummary> result = new ArrayList<>();
+        for (String pkg : candidatePkgs) {
+            if (IconPackConfig.MODULE_PKG.equals(pkg)) {
+                continue;
+            }
+            try {
+                ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                CharSequence cs = ai.loadLabel(pm);
+                String label = cs != null ? cs.toString() : pkg;
+                Drawable icon = ai.loadIcon(pm);
+                int count = countAppFilterItems(pm, pkg);
+                result.add(new PackSummary(pkg, label, icon, count));
+            } catch (Throwable ignored) {
+            }
+        }
+        Collections.sort(result, Comparator.comparing(p -> p.label.toLowerCase(Locale.ROOT)));
+        return result;
+    }
+
+    private static boolean hasAppFilter(PackageManager pm, String pkg) {
+        try {
+            Resources res = pm.getResourcesForApplication(pkg);
+            if (res.getIdentifier("appfilter", "xml", pkg) != 0) {
+                return true;
+            }
+            AssetManager am = res.getAssets();
+            String[] files = am.list("");
+            if (files != null) {
+                for (String f : files) {
+                    if ("appfilter.xml".equalsIgnoreCase(f)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static int countAppFilterItems(PackageManager pm, String pkg) {
+        LoadedPack lp = loadPackInternal(pm, pkg, false);
+        return lp != null ? lp.exactComponents.size() : 0;
+    }
+
+    static LoadedPack getLoadedPack(Context ctx, String packPkg) {
+        if (ctx == null || packPkg == null || packPkg.isEmpty()) {
+            return null;
+        }
+        LoadedPack cached = CACHE.get(packPkg);
+        if (cached != null) {
+            return cached;
+        }
+        LoadedPack loaded = loadPackInternal(ctx.getPackageManager(), packPkg, true);
+        if (loaded != null) {
+            CACHE.put(packPkg, loaded);
+        }
+        return loaded;
+    }
+
+    static Drawable getIconForComponent(
+            Context ctx,
+            ComponentName component,
+            Drawable fallbackOriginal,
+            IconPackConfig cfg) {
+        if (ctx == null || component == null || cfg == null || !cfg.isEnabled()) {
+            return null;
+        }
+        LoadedPack pack = getLoadedPack(ctx, cfg.packPkg);
+        if (pack == null) {
+            return null;
+        }
+        Resources hostRes = ctx.getResources();
+        String pkg = component.getPackageName();
+        String cls = component.getClassName();
+
+        // 1. User per-app override
+        String overrideDrawable = cfg.overrides.get(pkg);
+        if (overrideDrawable != null && !overrideDrawable.isEmpty()) {
+            Bitmap ov = loadPackBitmap(pack.resources, pack.packageName, overrideDrawable);
+            if (ov != null) {
+                return wrapScaled(hostRes, ov, cfg.getScaleFactor());
+            }
+        }
+
+        // 2. Dynamic Calendar icon
+        if (cfg.dynamicCalendar) {
+            String calPrefix = findCalendarPrefix(pack, pkg, cls);
+            if (calPrefix != null) {
+                int day = Calendar.getInstance().get(Calendar.DAY_OF_MONTH);
+                Bitmap calBmp = loadPackBitmap(pack.resources, pack.packageName, calPrefix + day);
+                if (calBmp != null) {
+                    return wrapScaled(hostRes, calBmp, cfg.getScaleFactor());
+                }
+            }
+        }
+
+        // 3. Exact ComponentInfo{pkg/cls}, short class, or package fallback
+        String drawableName = findDrawableName(pack, pkg, cls);
+        if (drawableName != null) {
+            Bitmap bmp = loadPackBitmap(pack.resources, pack.packageName, drawableName);
+            if (bmp != null) {
+                return wrapScaled(hostRes, bmp, cfg.getScaleFactor());
+            }
+        }
+
+        // 4. Fallback masking (iconback + iconmask + iconupon + scale) for unthemed apps
+        if (cfg.maskUnthemed && pack.hasFallbackMask() && fallbackOriginal != null) {
+            Bitmap masked = composeFallbackIcon(pack, pkg, fallbackOriginal);
+            if (masked != null) {
+                return wrapScaled(hostRes, masked, cfg.getScaleFactor());
+            }
+        }
+
+        return null;
+    }
+
+    static List<String> getAllDrawableNames(Context ctx, String packPkg) {
+        LoadedPack pack = getLoadedPack(ctx, packPkg);
+        if (pack == null) {
+            return Collections.emptyList();
+        }
+        return new ArrayList<>(pack.allDrawables);
+    }
+
+    static Bitmap loadPreviewBitmap(Context ctx, String packPkg, String drawableName) {
+        LoadedPack pack = getLoadedPack(ctx, packPkg);
+        if (pack == null || drawableName == null || drawableName.isEmpty()) {
+            return null;
+        }
+        return loadPackBitmap(pack.resources, pack.packageName, drawableName);
+    }
+
+    private static String findCalendarPrefix(LoadedPack pack, String pkg, String cls) {
+        String key1 = normalizeComponent(pkg, cls);
+        String p = pack.calendarPrefixes.get(key1);
+        if (p != null) {
+            return p;
+        }
+        return pack.calendarPrefixes.get(pkg);
+    }
+
+    private static String findDrawableName(LoadedPack pack, String pkg, String cls) {
+        String full = normalizeComponent(pkg, cls);
+        String d = pack.exactComponents.get(full);
+        if (d != null) {
+            return d;
+        }
+        if (cls != null && cls.startsWith(pkg + ".")) {
+            String shortKey = normalizeComponent(pkg, cls.substring(pkg.length()));
+            d = pack.exactComponents.get(shortKey);
+            if (d != null) {
+                return d;
+            }
+        }
+        return pack.packageFallbacks.get(pkg);
+    }
+
+    private static String normalizeComponent(String pkg, String cls) {
+        if (cls == null) {
+            return pkg + "/";
+        }
+        return (pkg + "/" + cls).toLowerCase(Locale.ROOT);
+    }
+
+    private static LoadedPack loadPackInternal(PackageManager pm, String pkg, boolean loadBitmaps) {
+        Resources res;
+        try {
+            res = pm.getResourcesForApplication(pkg);
+        } catch (Throwable t) {
+            return null;
+        }
+        LoadedPack pack = new LoadedPack(pkg, res);
+        Set<String> drawablesSet = new HashSet<>();
+        List<String> backNames = new ArrayList<>();
+        String maskName = null;
+        String uponName = null;
+
+        // Parse res/xml/appfilter.xml or assets/appfilter.xml
+        int xmlId = res.getIdentifier("appfilter", "xml", pkg);
+        if (xmlId != 0) {
+            try {
+                XmlPullParser xpp = res.getXml(xmlId);
+                parseAppFilter(xpp, pack, backNames, drawablesSet, new String[2]);
+                maskName = LAST_MASK;
+                uponName = LAST_UPON;
+            } catch (Throwable ignored) {
+            }
+        } else {
+            parseAssetXml(res, "appfilter.xml", pack, backNames, drawablesSet);
+            maskName = LAST_MASK;
+            uponName = LAST_UPON;
+        }
+
+        // Parse drawable.xml (for per-app icon picker browsing)
+        if (loadBitmaps) {
+            parseDrawableList(res, pkg, drawablesSet);
+            List<String> sorted = new ArrayList<>(drawablesSet);
+            Collections.sort(sorted);
+            pack.allDrawables.addAll(sorted);
+
+            for (String bName : backNames) {
+                Bitmap b = loadPackBitmap(res, pkg, bName);
+                if (b != null) {
+                    pack.iconBacks.add(b);
+                }
+            }
+            if (maskName != null) {
+                pack.iconMask = loadPackBitmap(res, pkg, maskName);
+            }
+            if (uponName != null) {
+                pack.iconUpon = loadPackBitmap(res, pkg, uponName);
+            }
+        }
+        return pack;
+    }
+
+    private static volatile String LAST_MASK;
+    private static volatile String LAST_UPON;
+
+    private static void parseAssetXml(
+            Resources res,
+            String assetName,
+            LoadedPack pack,
+            List<String> backNames,
+            Set<String> drawablesSet) {
+        LAST_MASK = null;
+        LAST_UPON = null;
+        InputStream is = null;
+        try {
+            AssetManager am = res.getAssets();
+            is = am.open(assetName);
+            XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
+            XmlPullParser xpp = factory.newPullParser();
+            xpp.setInput(is, "UTF-8");
+            parseAppFilter(xpp, pack, backNames, drawablesSet, new String[2]);
+        } catch (Throwable ignored) {
+        } finally {
+            if (is != null) {
+                try {
+                    is.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void parseAppFilter(
+            XmlPullParser xpp,
+            LoadedPack pack,
+            List<String> backNames,
+            Set<String> drawablesSet,
+            String[] unused) throws Exception {
+        LAST_MASK = null;
+        LAST_UPON = null;
+        int eventType = xpp.getEventType();
+        while (eventType != XmlPullParser.END_DOCUMENT) {
+            if (eventType == XmlPullParser.START_TAG) {
+                String tag = xpp.getName();
+                if ("item".equalsIgnoreCase(tag)) {
+                    String comp = attr(xpp, "component");
+                    String draw = attr(xpp, "drawable");
+                    if (comp != null && draw != null && !draw.isEmpty()) {
+                        String parsed = extractComponentInner(comp);
+                        if (parsed != null) {
+                            String lower = parsed.toLowerCase(Locale.ROOT);
+                            pack.exactComponents.put(lower, draw);
+                            int slash = lower.indexOf('/');
+                            if (slash > 0) {
+                                String p = lower.substring(0, slash);
+                                if (!pack.packageFallbacks.containsKey(p)) {
+                                    pack.packageFallbacks.put(p, draw);
+                                }
+                            }
+                        }
+                        drawablesSet.add(draw);
+                    }
+                } else if ("calendar".equalsIgnoreCase(tag)) {
+                    String comp = attr(xpp, "component");
+                    String prefix = attr(xpp, "prefix");
+                    if (comp != null && prefix != null && !prefix.isEmpty()) {
+                        String parsed = extractComponentInner(comp);
+                        if (parsed != null) {
+                            String lower = parsed.toLowerCase(Locale.ROOT);
+                            pack.calendarPrefixes.put(lower, prefix);
+                            int slash = lower.indexOf('/');
+                            if (slash > 0) {
+                                String p = lower.substring(0, slash);
+                                pack.calendarPrefixes.put(p, prefix);
+                            }
+                        }
+                    }
+                } else if ("iconback".equalsIgnoreCase(tag)) {
+                    for (int i = 0; i < xpp.getAttributeCount(); i++) {
+                        String v = xpp.getAttributeValue(i);
+                        if (v != null && !v.isEmpty()) {
+                            backNames.add(v);
+                        }
+                    }
+                } else if ("iconmask".equalsIgnoreCase(tag)) {
+                    String v = xpp.getAttributeCount() > 0 ? xpp.getAttributeValue(0) : null;
+                    if (v != null && !v.isEmpty()) {
+                        LAST_MASK = v;
+                    }
+                } else if ("iconupon".equalsIgnoreCase(tag)) {
+                    String v = xpp.getAttributeCount() > 0 ? xpp.getAttributeValue(0) : null;
+                    if (v != null && !v.isEmpty()) {
+                        LAST_UPON = v;
+                    }
+                } else if ("scale".equalsIgnoreCase(tag)) {
+                    String factor = attr(xpp, "factor");
+                    if (factor != null) {
+                        try {
+                            float f = Float.parseFloat(factor.trim());
+                            if (f >= 0.4f && f <= 1.5f) {
+                                pack.fallbackScale = f;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+            eventType = xpp.next();
+        }
+    }
+
+    private static void parseDrawableList(Resources res, String pkg, Set<String> drawablesSet) {
+        int xmlId = res.getIdentifier("drawable", "xml", pkg);
+        XmlPullParser xpp = null;
+        InputStream is = null;
+        try {
+            if (xmlId != 0) {
+                xpp = res.getXml(xmlId);
+            } else {
+                is = res.getAssets().open("drawable.xml");
+                XmlPullParserFactory f = XmlPullParserFactory.newInstance();
+                xpp = f.newPullParser();
+                xpp.setInput(is, "UTF-8");
+            }
+            int event = xpp.getEventType();
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && "item".equalsIgnoreCase(xpp.getName())) {
+                    String d = attr(xpp, "drawable");
+                    if (d != null && !d.isEmpty()) {
+                        drawablesSet.add(d);
+                    }
+                }
+                event = xpp.next();
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (is != null) {
+                try {
+                    is.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static String attr(XmlPullParser xpp, String name) {
+        for (int i = 0; i < xpp.getAttributeCount(); i++) {
+            if (name.equalsIgnoreCase(xpp.getAttributeName(i))) {
+                return xpp.getAttributeValue(i);
+            }
+        }
+        return null;
+    }
+
+    private static String extractComponentInner(String raw) {
+        int open = raw.indexOf('{');
+        int close = raw.lastIndexOf('}');
+        if (open >= 0 && close > open) {
+            return raw.substring(open + 1, close).trim();
+        }
+        return raw.contains("/") ? raw.trim() : null;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Bitmap loadPackBitmap(Resources res, String pkg, String name) {
+        int id = res.getIdentifier(name, "drawable", pkg);
+        if (id == 0) {
+            id = res.getIdentifier(name, "mipmap", pkg);
+        }
+        if (id == 0) {
+            return null;
+        }
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeResource(res, id, bounds);
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                int sample = 1;
+                while ((bounds.outWidth / sample) > MAX_ICON_PX
+                        || (bounds.outHeight / sample) > MAX_ICON_PX) {
+                    sample *= 2;
+                }
+                opts.inSampleSize = sample;
+                Bitmap b = BitmapFactory.decodeResource(res, id, opts);
+                if (b != null) {
+                    return b;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Drawable d = res.getDrawable(id, null);
+            return drawableToBitmap(d, 192);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Bitmap composeFallbackIcon(LoadedPack pack, String pkg, Drawable orig) {
+        try {
+            final int size = 192;
+            Bitmap origBmp = drawableToBitmap(orig, size);
+            if (origBmp == null) {
+                return null;
+            }
+            Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(out);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+
+            // Deterministic iconback selection per package
+            if (!pack.iconBacks.isEmpty()) {
+                int idx = Math.abs(pkg.hashCode()) % pack.iconBacks.size();
+                Bitmap back = pack.iconBacks.get(idx);
+                if (back != null) {
+                    canvas.drawBitmap(back, null, new Rect(0, 0, size, size), paint);
+                }
+            }
+
+            // Draw scaled original icon onto temporary layer so mask only clips the app icon
+            Bitmap fgLayer = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas fgCanvas = new Canvas(fgLayer);
+            float scale = pack.fallbackScale > 0f ? pack.fallbackScale : 1.0f;
+            int scaled = Math.round(size * scale);
+            int off = (size - scaled) / 2;
+            fgCanvas.drawBitmap(origBmp, null, new Rect(off, off, off + scaled, off + scaled), paint);
+
+            if (pack.iconMask != null) {
+                Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+                maskPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
+                fgCanvas.drawBitmap(pack.iconMask, null, new Rect(0, 0, size, size), maskPaint);
+            }
+
+            canvas.drawBitmap(fgLayer, 0f, 0f, paint);
+
+            if (pack.iconUpon != null) {
+                canvas.drawBitmap(pack.iconUpon, null, new Rect(0, 0, size, size), paint);
+            }
+
+            fgLayer.recycle();
+            return out;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Bitmap drawableToBitmap(Drawable d, int targetSize) {
+        if (d == null) {
+            return null;
+        }
+        if (d instanceof BitmapDrawable) {
+            Bitmap b = ((BitmapDrawable) d).getBitmap();
+            if (b != null && !b.isRecycled()) {
+                if (b.getWidth() <= MAX_ICON_PX && b.getHeight() <= MAX_ICON_PX) {
+                    return b;
+                }
+                return Bitmap.createScaledBitmap(b, targetSize, targetSize, true);
+            }
+        }
+        int w = d.getIntrinsicWidth() > 0 ? Math.min(d.getIntrinsicWidth(), targetSize) : targetSize;
+        int h = d.getIntrinsicHeight() > 0 ? Math.min(d.getIntrinsicHeight(), targetSize) : targetSize;
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        d.setBounds(0, 0, w, h);
+        d.draw(c);
+        return bmp;
+    }
+
+    private static Drawable wrapScaled(Resources hostRes, Bitmap src, float scaleFactor) {
+        if (src == null) {
+            return null;
+        }
+        if (Math.abs(scaleFactor - 1.0f) < 0.01f) {
+            return new ThemedIconDrawable(hostRes, src);
+        }
+        int size = 192;
+        Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        int scaled = Math.max(16, Math.round(size * Math.min(scaleFactor, 1.25f)));
+        int off = (size - scaled) / 2;
+        canvas.drawBitmap(src, null, new Rect(off, off, off + scaled, off + scaled), paint);
+        return new ThemedIconDrawable(hostRes, out);
+    }
+}
