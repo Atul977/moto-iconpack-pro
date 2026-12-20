@@ -69,6 +69,22 @@ final class IconPackEngine {
 
     private static final ConcurrentHashMap<String, LoadedPack> CACHE = new ConcurrentHashMap<>();
 
+    static final String OVERRIDE_ORIGINAL = "__original__";
+
+    static final class IconChoice {
+        final String packPkg;       // "" for original app icon
+        final String drawableName;  // OVERRIDE_ORIGINAL or resource name
+        final String label;
+        final String overrideValue; // encoded value stored in IconPackConfig.overrides
+
+        IconChoice(String packPkg, String drawableName, String label, String overrideValue) {
+            this.packPkg = packPkg;
+            this.drawableName = drawableName;
+            this.label = label;
+            this.overrideValue = overrideValue;
+        }
+    }
+
     static final class PackSummary {
         final String packageName;
         final String label;
@@ -221,12 +237,28 @@ final class IconPackEngine {
         String pkg = component.getPackageName();
         String cls = component.getClassName();
 
-        // 1. User per-app override
-        String overrideDrawable = cfg.overrides.get(pkg);
-        if (overrideDrawable != null && !overrideDrawable.isEmpty()) {
-            Bitmap ov = loadPackBitmap(pack.resources, pack.packageName, overrideDrawable);
-            if (ov != null) {
-                return wrapFinal(hostRes, ov, cfg);
+        // 1. User per-app override (supports "drawableName", "otherPackPkg:drawableName", or "__original__")
+        String overrideVal = cfg.overrides.get(pkg);
+        if (overrideVal != null && !overrideVal.isEmpty()) {
+            if (OVERRIDE_ORIGINAL.equals(overrideVal)) {
+                return null; // Keep the app's original system icon
+            }
+            int colon = overrideVal.indexOf(':');
+            if (colon > 0 && colon < overrideVal.length() - 1) {
+                String ovPackPkg = overrideVal.substring(0, colon);
+                String ovDraw = overrideVal.substring(colon + 1);
+                LoadedPack ovPack = getLoadedPack(ctx, ovPackPkg);
+                if (ovPack != null) {
+                    Bitmap ov = loadPackBitmap(ovPack.resources, ovPack.packageName, ovDraw);
+                    if (ov != null) {
+                        return wrapFinal(hostRes, ov, cfg);
+                    }
+                }
+            } else {
+                Bitmap ov = loadPackBitmap(pack.resources, pack.packageName, overrideVal);
+                if (ov != null) {
+                    return wrapFinal(hostRes, ov, cfg);
+                }
             }
         }
 
@@ -262,12 +294,184 @@ final class IconPackEngine {
         return null;
     }
 
+    /**
+     * Returns only verified, non-junk drawable resource names that actually exist in the pack APK.
+     */
     static List<String> getAllDrawableNames(Context ctx, String packPkg) {
         LoadedPack pack = getLoadedPack(ctx, packPkg);
         if (pack == null) {
             return Collections.emptyList();
         }
-        return new ArrayList<>(pack.allDrawables);
+        List<String> valid = new ArrayList<>();
+        for (String name : pack.allDrawables) {
+            if (isJunkResourceName(name)) {
+                continue;
+            }
+            if (hasDrawableResource(pack.resources, pack.packageName, name)) {
+                valid.add(name);
+            }
+        }
+        return valid;
+    }
+
+    /**
+     * Builds a clean, curated list of ONLY valid, real icon choices for one app:
+     * 1. Original app icon
+     * 2. Matches for this app across ALL installed icon packs (cross-pack choice!)
+     * 3. Keyword variants inside the active pack (e.g., whatsapp / whatsapp_alt)
+     * 4. Valid icons mapped to your currently installed apps inside the active pack
+     */
+    static List<IconChoice> getSuggestedChoicesForApp(
+            Context ctx,
+            String targetPkg,
+            String targetLabel,
+            String activePackPkg,
+            List<PackSummary> allPacks,
+            Set<String> installedPkgs) {
+        List<IconChoice> result = new ArrayList<>();
+        Set<String> seenKeys = new HashSet<>();
+
+        // Always offer original app icon first
+        result.add(new IconChoice("", OVERRIDE_ORIGINAL, "Original", OVERRIDE_ORIGINAL));
+
+        // 1. Matches for this app across every installed icon pack
+        for (PackSummary ps : allPacks) {
+            LoadedPack lp = getLoadedPack(ctx, ps.packageName);
+            if (lp == null) {
+                continue;
+            }
+            String matched = lp.packageFallbacks.get(targetPkg.toLowerCase(Locale.ROOT));
+            if (matched != null && !isJunkResourceName(matched)
+                    && hasDrawableResource(lp.resources, lp.packageName, matched)) {
+                String encoded = ps.packageName.equals(activePackPkg)
+                        ? matched : (ps.packageName + ":" + matched);
+                String dedupe = ps.packageName + ":" + matched;
+                if (seenKeys.add(dedupe)) {
+                    result.add(new IconChoice(ps.packageName, matched, ps.label, encoded));
+                }
+            }
+        }
+
+        LoadedPack active = getLoadedPack(ctx, activePackPkg);
+        if (active == null) {
+            return result;
+        }
+
+        // 2. Variant drawables in active pack matching app label/package keywords
+        Set<String> keywords = buildSearchKeywords(targetPkg, targetLabel);
+        if (!keywords.isEmpty()) {
+            int variantAdded = 0;
+            for (String name : active.allDrawables) {
+                if (variantAdded >= 30 || isJunkResourceName(name)) {
+                    continue;
+                }
+                String lower = name.toLowerCase(Locale.ROOT);
+                boolean hit = false;
+                for (String kw : keywords) {
+                    if (lower.contains(kw)) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if (hit && hasDrawableResource(active.resources, active.packageName, name)) {
+                    String dedupe = active.packageName + ":" + name;
+                    if (seenKeys.add(dedupe)) {
+                        result.add(new IconChoice(active.packageName, name, name, name));
+                        variantAdded++;
+                    }
+                }
+            }
+        }
+
+        // 3. Valid icons mapped to your other installed apps in the active pack (capped for speed)
+        int installedAdded = 0;
+        List<String> sortedInstalled = new ArrayList<>(installedPkgs);
+        Collections.sort(sortedInstalled);
+        for (String instPkg : sortedInstalled) {
+            if (installedAdded >= 120) {
+                break;
+            }
+            String d = active.packageFallbacks.get(instPkg.toLowerCase(Locale.ROOT));
+            if (d == null || isJunkResourceName(d)) {
+                continue;
+            }
+            String dedupe = active.packageName + ":" + d;
+            if (seenKeys.contains(dedupe)) {
+                continue;
+            }
+            if (hasDrawableResource(active.resources, active.packageName, d)) {
+                seenKeys.add(dedupe);
+                result.add(new IconChoice(active.packageName, d, d, d));
+                installedAdded++;
+            }
+        }
+
+        return result;
+    }
+
+    private static Set<String> buildSearchKeywords(String pkg, String label) {
+        Set<String> out = new HashSet<>();
+        if (label != null) {
+            for (String tok : label.toLowerCase(Locale.ROOT).split("[^a-z0-9]+")) {
+                if (tok.length() >= 3) {
+                    out.add(tok);
+                }
+            }
+        }
+        if (pkg != null) {
+            String[] parts = pkg.toLowerCase(Locale.ROOT).split("\\.");
+            for (String p : parts) {
+                if (p.length() >= 4
+                        && !"com".equals(p) && !"org".equals(p) && !"net".equals(p)
+                        && !"android".equals(p) && !"app".equals(p) && !"apps".equals(p)
+                        && !"google".equals(p) && !"motorola".equals(p) && !"mobile".equals(p)
+                        && !"free".equals(p) && !"pro".equals(p) && !"plus".equals(p)) {
+                    out.add(p);
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean isJunkResourceName(String name) {
+        if (name == null || name.isEmpty()) {
+            return true;
+        }
+        String l = name.toLowerCase(Locale.ROOT);
+        return l.startsWith("iconback")
+                || l.startsWith("iconmask")
+                || l.startsWith("iconupon")
+                || l.startsWith("ic_launcher")
+                || l.startsWith("ic_action")
+                || l.startsWith("ic_menu")
+                || l.startsWith("ic_stat")
+                || l.startsWith("bg_")
+                || l.startsWith("mask_")
+                || l.startsWith("folder_")
+                || l.startsWith("drawer_")
+                || l.startsWith("banner_")
+                || l.startsWith("preview_")
+                || l.startsWith("wall_")
+                || l.startsWith("widget_")
+                || l.startsWith("theme_")
+                || l.startsWith("app_icon_back")
+                || l.startsWith("shader_")
+                || l.endsWith("_back")
+                || l.endsWith("_mask")
+                || l.endsWith("_upon")
+                || l.equals("nodrawable")
+                || l.equals("icon_blank")
+                || l.equals("transparent");
+    }
+
+    private static boolean hasDrawableResource(Resources res, String pkg, String name) {
+        if (res == null || pkg == null || name == null || name.isEmpty()) {
+            return false;
+        }
+        if (res.getIdentifier(name, "drawable", pkg) != 0) {
+            return true;
+        }
+        return res.getIdentifier(name, "mipmap", pkg) != 0;
     }
 
     static Bitmap loadPreviewBitmap(Context ctx, String packPkg, String drawableName) {

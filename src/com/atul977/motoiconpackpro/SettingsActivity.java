@@ -510,7 +510,11 @@ public final class SettingsActivity extends Activity {
         col.addView(tv);
 
         TextView sv = new TextView(this);
-        sv.setText(custom != null ? "Override: " + custom : app.pkg);
+        String customDisplay = custom;
+        if (IconPackEngine.OVERRIDE_ORIGINAL.equals(custom)) {
+            customDisplay = "Original app icon";
+        }
+        sv.setText(customDisplay != null ? "Override: " + customDisplay : app.pkg);
         sv.setTextColor(custom != null ? COLOR_ACCENT : COLOR_MUTED);
         sv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         sv.setSingleLine(true);
@@ -533,40 +537,71 @@ public final class SettingsActivity extends Activity {
             Toast.makeText(this, "Select an icon pack first", Toast.LENGTH_SHORT).show();
             return;
         }
-        Toast.makeText(this, "Loading icons from pack...", Toast.LENGTH_SHORT).show();
+        Set<String> installedPkgs = new HashSet<>();
+        for (AppEntry a : apps) {
+            installedPkgs.add(a.pkg);
+        }
         bg.execute(() -> {
-            List<String> names = IconPackEngine.getAllDrawableNames(this, config.packPkg);
-            mainHandler.post(() -> {
-                if (names.isEmpty()) {
-                    Toast.makeText(this, "No browseable icons found in this pack", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                showSearchableDrawableDialog(app, names);
-            });
+            List<IconPackEngine.IconChoice> suggested = IconPackEngine.getSuggestedChoicesForApp(
+                    this, app.pkg, app.label, config.packPkg, packs, installedPkgs);
+            List<String> validPackNames = IconPackEngine.getAllDrawableNames(this, config.packPkg);
+            mainHandler.post(() -> showVisualIconPickerDialog(app, suggested, validPackNames));
         });
     }
 
-    private void showSearchableDrawableDialog(AppEntry app, List<String> allNames) {
+    private void showVisualIconPickerDialog(
+            AppEntry app,
+            List<IconPackEngine.IconChoice> suggested,
+            List<String> validPackNames) {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setPadding(dp(16), dp(10), dp(16), dp(4));
 
+        // Filter chips: Suggested (default — installed/matching icons only) vs Search pack
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.bottomMargin = dp(8);
+        wrap.addView(tabs, tlp);
+
+        TextView tabSuggested = new TextView(this);
+        tabSuggested.setText("Suggested (" + suggested.size() + ")");
+        tabSuggested.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tabSuggested.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        tabSuggested.setPadding(dp(12), dp(7), dp(12), dp(7));
+        tabs.addView(tabSuggested);
+
+        View sp = new View(this);
+        tabs.addView(sp, new LinearLayout.LayoutParams(dp(8), 1));
+
+        TextView tabSearch = new TextView(this);
+        tabSearch.setText("Search pack");
+        tabSearch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tabSearch.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        tabSearch.setPadding(dp(12), dp(7), dp(12), dp(7));
+        tabs.addView(tabSearch);
+
         EditText filter = new EditText(this);
-        filter.setHint("Search drawable name (e.g. whatsapp)");
+        filter.setHint("Type icon name (e.g. camera, phone)");
+        filter.setTextColor(COLOR_TEXT);
+        filter.setHintTextColor(COLOR_MUTED);
+        filter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         filter.setSingleLine(true);
+        filter.setVisibility(View.GONE);
         wrap.addView(filter);
 
         ScrollView sc = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        sc.addView(list);
+        LinearLayout gridRoot = new LinearLayout(this);
+        gridRoot.setOrientation(LinearLayout.VERTICAL);
+        sc.addView(gridRoot);
         LinearLayout.LayoutParams sclp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(320));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(340));
         sclp.topMargin = dp(8);
         wrap.addView(sc, sclp);
 
         AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Override icon: " + app.label)
+                .setTitle("Pick icon: " + app.label)
                 .setView(wrap)
                 .setNeutralButton("Reset default", (d, w) -> {
                     saveOverride(app.pkg, null);
@@ -575,67 +610,170 @@ public final class SettingsActivity extends Activity {
                 .setNegativeButton("Cancel", null)
                 .create();
 
+        final boolean[] searchMode = new boolean[] {false};
+
+        Runnable styleTabs = () -> {
+            tabSuggested.setBackground(roundRect(!searchMode[0] ? COLOR_ACCENT : COLOR_CARD_ALT, dp(16)));
+            tabSuggested.setTextColor(!searchMode[0] ? Color.WHITE : COLOR_MUTED);
+            tabSearch.setBackground(roundRect(searchMode[0] ? COLOR_ACCENT : COLOR_CARD_ALT, dp(16)));
+            tabSearch.setTextColor(searchMode[0] ? Color.WHITE : COLOR_MUTED);
+            filter.setVisibility(searchMode[0] ? View.VISIBLE : View.GONE);
+        };
+
         Runnable populate = () -> {
-            String q = filter.getText() != null
-                    ? filter.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
-            list.removeAllViews();
-            int shown = 0;
-            for (String name : allNames) {
-                if (!q.isEmpty() && !name.toLowerCase(Locale.ROOT).contains(q)) {
-                    continue;
+            gridRoot.removeAllViews();
+            List<IconPackEngine.IconChoice> choices = new ArrayList<>();
+            if (!searchMode[0]) {
+                choices.addAll(suggested);
+            } else {
+                String q = filter.getText() != null
+                        ? filter.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
+                if (q.length() < 2) {
+                    TextView hint = new TextView(this);
+                    hint.setText("Type at least 2 letters to search valid icons in this pack.");
+                    hint.setTextColor(COLOR_MUTED);
+                    hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                    hint.setGravity(Gravity.CENTER);
+                    hint.setPadding(dp(8), dp(24), dp(8), dp(24));
+                    gridRoot.addView(hint);
+                    return;
                 }
-                LinearLayout item = new LinearLayout(this);
-                item.setOrientation(LinearLayout.HORIZONTAL);
-                item.setGravity(Gravity.CENTER_VERTICAL);
-                item.setPadding(dp(6), dp(8), dp(6), dp(8));
+                for (String name : validPackNames) {
+                    if (name.toLowerCase(Locale.ROOT).contains(q)) {
+                        choices.add(new IconPackEngine.IconChoice(config.packPkg, name, name, name));
+                        if (choices.size() >= 60) {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (choices.isEmpty()) {
+                TextView empty = new TextView(this);
+                empty.setText("No matching valid icons found");
+                empty.setTextColor(COLOR_MUTED);
+                empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(dp(8), dp(24), dp(8), dp(24));
+                gridRoot.addView(empty);
+                return;
+            }
+
+            final int cols = 4;
+            LinearLayout currentRow = null;
+            int colIdx = 0;
+
+            for (IconPackEngine.IconChoice ch : choices) {
+                if (colIdx == 0) {
+                    currentRow = new LinearLayout(this);
+                    currentRow.setOrientation(LinearLayout.HORIZONTAL);
+                    currentRow.setGravity(Gravity.CENTER_VERTICAL);
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rlp.bottomMargin = dp(8);
+                    gridRoot.addView(currentRow, rlp);
+                }
+
+                LinearLayout tile = new LinearLayout(this);
+                tile.setOrientation(LinearLayout.VERTICAL);
+                tile.setGravity(Gravity.CENTER);
+                tile.setPadding(dp(4), dp(8), dp(4), dp(6));
+                tile.setBackground(roundRect(COLOR_CARD_ALT, dp(12)));
+                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (colIdx > 0) {
+                    tLp.leftMargin = dp(6);
+                }
 
                 ImageView iv = new ImageView(this);
-                Bitmap preview = IconPackEngine.loadPreviewBitmap(this, config.packPkg, name);
-                if (preview != null) {
-                    iv.setImageBitmap(preview);
+                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(44), dp(44));
+                tile.addView(iv, ilp);
+
+                TextView lbl = new TextView(this);
+                lbl.setText(ch.label);
+                lbl.setTextColor(COLOR_MUTED);
+                lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+                lbl.setSingleLine(true);
+                lbl.setEllipsize(TextUtils.TruncateAt.END);
+                lbl.setGravity(Gravity.CENTER);
+                lbl.setPadding(dp(2), dp(3), dp(2), 0);
+                tile.addView(lbl, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                if (IconPackEngine.OVERRIDE_ORIGINAL.equals(ch.drawableName)) {
+                    iv.setImageDrawable(app.icon);
+                } else {
+                    final String pPkg = ch.packPkg;
+                    final String dName = ch.drawableName;
+                    final LinearLayout tileRef = tile;
+                    bg.execute(() -> {
+                        Bitmap raw = IconPackEngine.loadPreviewBitmap(this, pPkg, dName);
+                        Bitmap shaped = (raw != null && config.iconShape != IconPackConfig.SHAPE_ORIGINAL)
+                                ? IconPackEngine.applyShapeMask(
+                                        raw, config.iconShape, config.getShapeZoomFactor(), config.trimPadding)
+                                : raw;
+                        mainHandler.post(() -> {
+                            if (shaped != null) {
+                                iv.setImageBitmap(shaped);
+                            } else {
+                                // Hide any tile whose bitmap could not be decoded — never show blank garbage
+                                tileRef.setVisibility(View.INVISIBLE);
+                                tileRef.setOnClickListener(null);
+                            }
+                        });
+                    });
                 }
-                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(34), dp(34));
-                ilp.rightMargin = dp(10);
-                item.addView(iv, ilp);
 
-                TextView tv = new TextView(this);
-                tv.setText(name);
-                tv.setTextColor(COLOR_TEXT);
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                item.addView(tv);
-
-                item.setOnClickListener(v -> {
-                    saveOverride(app.pkg, name);
+                tile.setOnClickListener(v -> {
+                    saveOverride(app.pkg, ch.overrideValue);
                     dialog.dismiss();
-                    Toast.makeText(this, "Saved " + name + " (tap Apply to refresh)", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Saved icon for " + app.label + " (tap Apply to refresh)",
+                            Toast.LENGTH_SHORT).show();
                 });
-                list.addView(item);
-                shown++;
-                if (shown >= 60) {
-                    TextView more = new TextView(this);
-                    more.setText("Showing first 60 matches — type to narrow search");
-                    more.setTextColor(COLOR_MUTED);
-                    more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                    more.setPadding(dp(6), dp(8), dp(6), dp(8));
-                    list.addView(more);
-                    break;
+
+                currentRow.addView(tile, tLp);
+                colIdx = (colIdx + 1) % cols;
+            }
+
+            // Pad last row so remaining tiles keep uniform width
+            if (currentRow != null && colIdx != 0) {
+                while (colIdx < cols) {
+                    View pad = new View(this);
+                    LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, 1, 1f);
+                    plp.leftMargin = dp(6);
+                    currentRow.addView(pad, plp);
+                    colIdx++;
                 }
             }
         };
 
+        tabSuggested.setOnClickListener(v -> {
+            searchMode[0] = false;
+            styleTabs.run();
+            populate.run();
+        });
+        tabSearch.setOnClickListener(v -> {
+            searchMode[0] = true;
+            styleTabs.run();
+            populate.run();
+        });
         filter.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
 
             @Override
             public void onTextChanged(CharSequence s, int start, int before, int count) {
-                populate.run();
+                if (searchMode[0]) {
+                    populate.run();
+                }
             }
 
             @Override
             public void afterTextChanged(Editable s) {}
         });
 
+        styleTabs.run();
         populate.run();
         dialog.show();
     }
