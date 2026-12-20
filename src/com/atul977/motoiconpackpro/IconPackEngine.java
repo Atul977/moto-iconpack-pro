@@ -20,6 +20,7 @@ import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
@@ -283,11 +284,39 @@ final class IconPackEngine {
             }
         }
 
-        // 4. Fallback masking (iconback + iconmask + iconupon + scale) for unthemed apps
-        if (cfg.maskUnthemed && pack.hasFallbackMask() && fallbackOriginal != null) {
-            Bitmap masked = composeFallbackIcon(pack, pkg, fallbackOriginal);
-            if (masked != null) {
-                return wrapFinal(hostRes, masked, cfg);
+        // 4. Unthemed app handling: render AdaptiveIconDrawable layers directly into the chosen
+        //    shape with proper 108dp/72dp safe-zone inset so banking/text logos never clip!
+        if (fallbackOriginal != null) {
+            if (fallbackOriginal instanceof AdaptiveIconDrawable
+                    && cfg.iconShape != IconPackConfig.SHAPE_ORIGINAL) {
+                Bitmap adaptiveShaped = renderAdaptiveToShape(
+                        (AdaptiveIconDrawable) fallbackOriginal,
+                        cfg.iconShape,
+                        ADAPTIVE_FG_INSET_SCALE);
+                if (adaptiveShaped != null) {
+                    return wrapScaled(hostRes, adaptiveShaped, cfg.getScaleFactor());
+                }
+            }
+
+            // Fallback masking (iconback + iconmask + iconupon + scale) for non-adaptive unthemed apps
+            if (cfg.maskUnthemed && pack.hasFallbackMask()) {
+                Bitmap masked = composeFallbackIcon(pack, pkg, fallbackOriginal);
+                if (masked != null) {
+                    // Do NOT apply extra shapeZoom on fallback-masked icons (prevents cropping logos)
+                    Bitmap shaped = cfg.iconShape != IconPackConfig.SHAPE_ORIGINAL
+                            ? applyShapeMask(masked, cfg.iconShape, 1.0f, false)
+                            : masked;
+                    return wrapScaled(hostRes, shaped, cfg.getScaleFactor());
+                }
+            }
+
+            // Non-adaptive unthemed app with custom shape selected: fit safely without cropping
+            if (cfg.iconShape != IconPackConfig.SHAPE_ORIGINAL) {
+                Bitmap raw = drawableToBitmap(fallbackOriginal, 192);
+                if (raw != null) {
+                    Bitmap shaped = applyShapeMask(raw, cfg.iconShape, 1.0f, false);
+                    return wrapScaled(hostRes, shaped, cfg.getScaleFactor());
+                }
             }
         }
 
@@ -830,6 +859,58 @@ final class IconPackEngine {
         d.setBounds(0, 0, w, h);
         d.draw(c);
         return bmp;
+    }
+
+    // Slightly inset AdaptiveIconDrawable foreground inside the 72dp safe aperture so
+    // wide text-based banking/UPI logos (Yono SBI, Kotak 811, Novio, Union ease, PhonePe) never clip.
+    private static final float ADAPTIVE_FG_INSET_SCALE = 0.86f;
+
+    /**
+     * Renders an AdaptiveIconDrawable's background full-bleed inside the chosen shape path
+     * and centers its foreground layer inside the 108dp->72dp safe zone (never double-zoomed!).
+     */
+    private static Bitmap renderAdaptiveToShape(
+            AdaptiveIconDrawable adaptive,
+            int shape,
+            float fgInsetScale) {
+        try {
+            final int size = 192;
+            // Official Android mapping: 108dp layer canvas mapped over 72dp visible mask = 1.5x
+            final int pad = size / 4; // 48px on each side -> [-48, -48, 240, 240]
+            Bitmap composed = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(composed);
+
+            Drawable bg = adaptive.getBackground();
+            if (bg != null) {
+                Drawable bgCopy = bg.getConstantState() != null
+                        ? bg.getConstantState().newDrawable().mutate()
+                        : bg;
+                bgCopy.setBounds(-pad, -pad, size + pad, size + pad);
+                bgCopy.draw(canvas);
+            }
+
+            Drawable fg = adaptive.getForeground();
+            if (fg != null) {
+                Drawable fgCopy = fg.getConstantState() != null
+                        ? fg.getConstantState().newDrawable().mutate()
+                        : fg;
+                canvas.save();
+                canvas.scale(fgInsetScale, fgInsetScale, size * 0.5f, size * 0.5f);
+                fgCopy.setBounds(-pad, -pad, size + pad, size + pad);
+                fgCopy.draw(canvas);
+                canvas.restore();
+            }
+
+            // Mask with anti-aliased BitmapShader path so Circle edges are razor-smooth
+            Bitmap masked = applyShapeMask(composed, shape, 1.0f, false);
+            if (masked != null && masked != composed) {
+                composed.recycle();
+                return masked;
+            }
+            return composed;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static Drawable wrapFinal(Resources hostRes, Bitmap src, IconPackConfig cfg) {
