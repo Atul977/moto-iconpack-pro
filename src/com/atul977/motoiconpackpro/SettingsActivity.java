@@ -2,6 +2,7 @@ package com.atul977.motoiconpackpro;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
@@ -305,12 +306,29 @@ public final class SettingsActivity extends Activity {
         TextView foot = new TextView(this);
         foot.setText(
                 "Zero system_server hooks • Scoped strictly to com.motorola.launcher3.\n"
-                        + "After tapping Apply, force-stop Moto App Launcher once to rebuild its icon cache.");
+                        + "Tapping Apply automatically restarts Moto Launcher to rebuild its icon cache.\n"
+                        + "If icons don't update, verify scope in Vector and force-stop Moto Launcher once.");
         foot.setTextColor(COLOR_MUTED);
         foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         foot.setLineSpacing(dp(2), 1.0f);
         foot.setPadding(dp(6), dp(14), dp(6), dp(4));
         root.addView(foot);
+
+        TextView manualLink = new TextView(this);
+        manualLink.setText("Open Moto Launcher App Info ›");
+        manualLink.setTextColor(COLOR_ACCENT);
+        manualLink.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        manualLink.setPadding(dp(6), dp(4), dp(6), dp(8));
+        manualLink.setOnClickListener(v -> {
+            try {
+                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                i.setData(Uri.parse("package:" + LAUNCHER_PKG));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Throwable ignored) {
+            }
+        });
+        root.addView(manualLink);
 
         outer.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -945,24 +963,23 @@ public final class SettingsActivity extends Activity {
         IconPackConfig.bumpVersionAndNotify(this);
         config = IconPackConfig.loadLocal(this);
         broadcastChanged();
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Refresh Moto Launcher")
-                .setMessage(
-                        "Settings saved (cache version updated).\n\n"
-                                + "To apply icons right away, open Moto App Launcher info and tap \"Force stop\" — "
-                                + "it will automatically rebuild app_icons.db with your new icon pack.")
-                .setPositiveButton("Open Launcher Info", (d, w) -> {
-                    try {
-                        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                        i.setData(Uri.parse("package:" + LAUNCHER_PKG));
-                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(i);
-                    } catch (Throwable t) {
-                        Toast.makeText(this, "Force-stop com.motorola.launcher3 manually", Toast.LENGTH_LONG).show();
-                    }
-                })
-                .setNegativeButton("Done", null)
-                .show();
+        try {
+            PendingIntent creatorPi = PendingIntent.getBroadcast(
+                    this,
+                    0,
+                    new Intent(IconPackConfig.MODULE_PKG + ".CREATOR_PROOF")
+                            .setPackage(getPackageName()),
+                    PendingIntent.FLAG_IMMUTABLE);
+            Intent restart = new Intent(IconPackConfig.ACTION_RESTART_LAUNCHER);
+            restart.putExtra(IconPackConfig.EXTRA_CREATOR_PI, creatorPi);
+            sendBroadcast(restart);
+            Toast.makeText(
+                    this,
+                    "Applying & restarting Moto Launcher...",
+                    Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "Could not send restart signal", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private TextView sectionHeader(String text) {

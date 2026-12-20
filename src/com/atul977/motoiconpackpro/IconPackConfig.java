@@ -20,6 +20,8 @@ final class IconPackConfig {
     static final Uri CONFIG_URI = Uri.parse("content://" + AUTHORITY + "/prefs");
     static final String PREFS_NAME = "moto_iconpack_pro_prefs";
     static final String ACTION_CONFIG_CHANGED = MODULE_PKG + ".ACTION_CONFIG_CHANGED";
+    static final String ACTION_RESTART_LAUNCHER = MODULE_PKG + ".ACTION_RESTART_LAUNCHER";
+    static final String EXTRA_CREATOR_PI = "creator_pi";
 
     static final String KEY_PACK_PKG = "pack_pkg";
     static final String KEY_MASK_UNTHEMED = "mask_unthemed";

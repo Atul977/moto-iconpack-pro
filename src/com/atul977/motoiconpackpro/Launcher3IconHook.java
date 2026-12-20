@@ -1,5 +1,6 @@
 package com.atul977.motoiconpackpro;
 
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -11,6 +12,7 @@ import android.database.ContentObserver;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -175,14 +177,43 @@ final class Launcher3IconHook {
         }
 
         try {
-            IntentFilter filter = new IntentFilter(IconPackConfig.ACTION_CONFIG_CHANGED);
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(IconPackConfig.ACTION_CONFIG_CHANGED);
+            filter.addAction(IconPackConfig.ACTION_RESTART_LAUNCHER);
             appCtx.registerReceiver(new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent intent) {
-                    reloadConfig(c);
+                    if (intent == null) {
+                        return;
+                    }
+                    String action = intent.getAction();
+                    if (IconPackConfig.ACTION_RESTART_LAUNCHER.equals(action)) {
+                        handleRestartRequest(c, intent);
+                    } else {
+                        reloadConfig(c);
+                    }
                 }
             }, filter, Context.RECEIVER_EXPORTED);
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static void handleRestartRequest(Context ctx, Intent intent) {
+        try {
+            PendingIntent pi = intent.getParcelableExtra(
+                    IconPackConfig.EXTRA_CREATOR_PI, PendingIntent.class);
+            if (pi == null || !IconPackConfig.MODULE_PKG.equals(pi.getCreatorPackage())) {
+                XposedBridge.log(MainHook.TAG + ": rejected unauthorized restart broadcast");
+                return;
+            }
+            reloadConfig(ctx);
+            XposedBridge.log(MainHook.TAG + ": restarting com.motorola.launcher3 to apply icon pack");
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                Process.killProcess(Process.myPid());
+                System.exit(0);
+            }, 120L);
+        } catch (Throwable t) {
+            XposedBridge.log(t);
         }
     }
 
