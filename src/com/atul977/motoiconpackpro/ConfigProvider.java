@@ -38,6 +38,9 @@ public final class ConfigProvider extends ContentProvider {
         extras.putBoolean(IconPackConfig.KEY_PRESERVE_SHAPE, cfg.preserveShape);
         extras.putBoolean(IconPackConfig.KEY_DYNAMIC_CALENDAR, cfg.dynamicCalendar);
         extras.putInt(IconPackConfig.KEY_ICON_SCALE_PCT, cfg.iconScalePct);
+        extras.putInt(IconPackConfig.KEY_ICON_SHAPE, cfg.iconShape);
+        extras.putInt(IconPackConfig.KEY_SHAPE_ZOOM_PCT, cfg.shapeZoomPct);
+        extras.putBoolean(IconPackConfig.KEY_TRIM_PADDING, cfg.trimPadding);
         extras.putLong(IconPackConfig.KEY_CONFIG_VERSION, cfg.configVersion);
         extras.putString(IconPackConfig.KEY_OVERRIDES, IconPackConfig.encodeOverrides(cfg.overrides));
 

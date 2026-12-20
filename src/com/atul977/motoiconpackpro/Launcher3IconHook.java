@@ -119,7 +119,10 @@ final class Launcher3IconHook {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
                 IconPackConfig cfg = config;
-                if (cfg == null || !cfg.isEnabled() || !cfg.preserveShape) {
+                if (cfg == null || !cfg.isEnabled()) {
+                    return;
+                }
+                if (!cfg.preserveShape && cfg.iconShape == IconPackConfig.SHAPE_ORIGINAL) {
                     return;
                 }
                 if (param.args == null || param.args.length == 0

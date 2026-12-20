@@ -6,7 +6,8 @@ Xposed module for **Motorola Hello UI Launcher (`com.motorola.launcher3`, Androi
 
 - **Universal `appfilter.xml` Engine:** Scans ADW, Nova, Apex, GO, Lawnchair, OnePlus, Next, Sony, LG, ASUS, and Motorola intents **plus** any installed APK containing `appfilter.xml` (`res/xml/appfilter.xml` or `assets/appfilter.xml`).
 - **Full Fallback Masking:** Applies `iconback` / `iconmask` / `iconupon` / `scale` deterministically to apps missing from the pack.
-- **Preserve Original Shape:** Skips `BaseIconFactory.normalizeAndWrapToAdaptiveIcon` for themed drawables so transparent/shapeless packs render without forced white/black boxes.
+- **Icon Shape Masking:** Force any square or squircle pack into **Circle**, **Squircle**, **Rounded square**, **Square**, or **Teardrop** (or **Original**), with automatic transparent-padding trim, adjustable fill zoom (`95%`–`130%`), and a live preview strip.
+- **Preserve Original Shape:** Skips `BaseIconFactory.normalizeAndWrapToAdaptiveIcon` for themed drawables so transparent/shapeless packs and custom shape masks render without forced white/black boxes.
 - **Dynamic Calendar Icons:** Supports `<calendar component="..." prefix="..."/>` day-of-month icons.
 - **Automatic Icon Cache Refresh:** Appends the active pack and config version to `IconProvider.getSystemIconState()` so Launcher3 automatically rebuilds `app_icons.db` when restarting.
 - **Per-App Overrides:** Searchable picker with icon previews from `drawable.xml` / `appfilter.xml`.

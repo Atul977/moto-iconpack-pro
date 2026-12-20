@@ -76,7 +76,10 @@ public final class SettingsActivity extends Activity {
     private String appQuery = "";
 
     private TextView statusSubtitle;
+    private TextView shapeValue;
+    private TextView shapeZoomValue;
     private TextView scaleValue;
+    private LinearLayout shapePreviewRow;
     private LinearLayout packsContainer;
     private LinearLayout appsContainer;
 
@@ -197,6 +200,44 @@ public final class SettingsActivity extends Activity {
         root.addView(packsContainer);
 
         // Options
+        root.addView(sectionHeader("ICON SHAPE & STYLE"));
+        LinearLayout shapeCard = cardContainer();
+        root.addView(shapeCard);
+
+        shapePreviewRow = new LinearLayout(this);
+        shapePreviewRow.setOrientation(LinearLayout.HORIZONTAL);
+        shapePreviewRow.setGravity(Gravity.CENTER_VERTICAL);
+        shapePreviewRow.setPadding(dp(16), dp(14), dp(16), dp(6));
+        shapeCard.addView(shapePreviewRow);
+        shapeCard.addView(divider());
+
+        shapeValue = new TextView(this);
+        shapeCard.addView(valueRow(
+                "Icon shape",
+                "Force square or squircle icon packs into Circle, Squircle, Teardrop, etc.",
+                IconPackConfig.shapeLabel(config.iconShape),
+                shapeValue,
+                this::showShapeDialog));
+        shapeCard.addView(divider());
+
+        shapeZoomValue = new TextView(this);
+        shapeCard.addView(valueRow(
+                "Shape fill zoom",
+                "Zoom slightly (>100%) so rounded corners bleed cleanly past a Circle edge",
+                config.shapeZoomPct + "%",
+                shapeZoomValue,
+                this::showShapeZoomDialog));
+        shapeCard.addView(divider());
+
+        shapeCard.addView(switchRow(
+                "Trim empty padding",
+                "Auto-trim transparent margins before applying the Circle/shape mask",
+                config.trimPadding,
+                checked -> {
+                    saveBoolean(IconPackConfig.KEY_TRIM_PADDING, checked);
+                    updateShapePreview();
+                }));
+
         root.addView(sectionHeader("OPTIONS"));
         LinearLayout optsCard = cardContainer();
         root.addView(optsCard);
@@ -306,6 +347,7 @@ public final class SettingsActivity extends Activity {
                 apps.clear();
                 apps.addAll(foundApps);
                 updateStatusHeader();
+                updateShapePreview();
                 renderPacksList();
                 renderAppsList();
             });
@@ -408,6 +450,7 @@ public final class SettingsActivity extends Activity {
             IconPackConfig.bumpVersionAndNotify(this);
             broadcastChanged();
             updateStatusHeader();
+            updateShapePreview();
             renderPacksList();
             renderAppsList();
             Toast.makeText(this, "Selected: " + label + " (tap Apply to refresh)", Toast.LENGTH_SHORT).show();
@@ -611,6 +654,111 @@ public final class SettingsActivity extends Activity {
         IconPackConfig.bumpVersionAndNotify(this);
         broadcastChanged();
         renderAppsList();
+    }
+
+    private void showShapeDialog() {
+        final String[] labels = new String[] {
+                IconPackConfig.shapeLabel(IconPackConfig.SHAPE_ORIGINAL),
+                IconPackConfig.shapeLabel(IconPackConfig.SHAPE_CIRCLE),
+                IconPackConfig.shapeLabel(IconPackConfig.SHAPE_SQUIRCLE),
+                IconPackConfig.shapeLabel(IconPackConfig.SHAPE_ROUNDED_SQUARE),
+                IconPackConfig.shapeLabel(IconPackConfig.SHAPE_SQUARE),
+                IconPackConfig.shapeLabel(IconPackConfig.SHAPE_TEARDROP)
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Icon shape")
+                .setSingleChoiceItems(labels, config.iconShape, (d, which) -> {
+                    IconPackConfig.prefs(this).edit()
+                            .putInt(IconPackConfig.KEY_ICON_SHAPE, which)
+                            .apply();
+                    config = IconPackConfig.loadLocal(this);
+                    IconPackConfig.bumpVersionAndNotify(this);
+                    broadcastChanged();
+                    shapeValue.setText(IconPackConfig.shapeLabel(which));
+                    updateShapePreview();
+                    d.dismiss();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showShapeZoomDialog() {
+        final int[] vals = new int[] {95, 100, 106, 110, 116, 122, 130};
+        final String[] labels = new String[] {
+                "95%", "100% (No crop)", "106%", "110% (Best for Circle)", "116%", "122%", "130%"
+        };
+        int checked = 3;
+        for (int i = 0; i < vals.length; i++) {
+            if (vals[i] == config.shapeZoomPct) {
+                checked = i;
+                break;
+            }
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Shape fill zoom")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    IconPackConfig.prefs(this).edit()
+                            .putInt(IconPackConfig.KEY_SHAPE_ZOOM_PCT, vals[which])
+                            .apply();
+                    config = IconPackConfig.loadLocal(this);
+                    IconPackConfig.bumpVersionAndNotify(this);
+                    broadcastChanged();
+                    shapeZoomValue.setText(config.shapeZoomPct + "%");
+                    updateShapePreview();
+                    d.dismiss();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void updateShapePreview() {
+        if (shapePreviewRow == null) {
+            return;
+        }
+        bg.execute(() -> {
+            List<Bitmap> samples = new ArrayList<>();
+            if (config.isEnabled()) {
+                List<String> names = IconPackEngine.getAllDrawableNames(this, config.packPkg);
+                int step = Math.max(1, names.size() / 5);
+                for (int i = 0; i < names.size() && samples.size() < 5; i += step) {
+                    Bitmap b = IconPackEngine.loadPreviewBitmap(this, config.packPkg, names.get(i));
+                    if (b != null) {
+                        samples.add(config.iconShape == IconPackConfig.SHAPE_ORIGINAL
+                                ? b
+                                : IconPackEngine.applyShapeMask(
+                                        b, config.iconShape, config.getShapeZoomFactor(), config.trimPadding));
+                    }
+                }
+            }
+            if (samples.isEmpty()) {
+                for (int i = 0; i < apps.size() && samples.size() < 5; i++) {
+                    Drawable d = apps.get(i).icon;
+                    if (d != null) {
+                        Bitmap raw = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888);
+                        android.graphics.Canvas c = new android.graphics.Canvas(raw);
+                        d.setBounds(0, 0, 128, 128);
+                        d.draw(c);
+                        samples.add(config.iconShape == IconPackConfig.SHAPE_ORIGINAL
+                                ? raw
+                                : IconPackEngine.applyShapeMask(
+                                        raw, config.iconShape, config.getShapeZoomFactor(), config.trimPadding));
+                    }
+                }
+            }
+            mainHandler.post(() -> {
+                shapePreviewRow.removeAllViews();
+                for (int i = 0; i < samples.size(); i++) {
+                    ImageView iv = new ImageView(this);
+                    iv.setImageBitmap(samples.get(i));
+                    iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(44), dp(44));
+                    if (i > 0) {
+                        lp.leftMargin = dp(12);
+                    }
+                    shapePreviewRow.addView(iv, lp);
+                }
+            });
+        });
     }
 
     private void showScaleDialog() {

@@ -10,11 +10,16 @@ import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
@@ -221,7 +226,7 @@ final class IconPackEngine {
         if (overrideDrawable != null && !overrideDrawable.isEmpty()) {
             Bitmap ov = loadPackBitmap(pack.resources, pack.packageName, overrideDrawable);
             if (ov != null) {
-                return wrapScaled(hostRes, ov, cfg.getScaleFactor());
+                return wrapFinal(hostRes, ov, cfg);
             }
         }
 
@@ -232,7 +237,7 @@ final class IconPackEngine {
                 int day = Calendar.getInstance().get(Calendar.DAY_OF_MONTH);
                 Bitmap calBmp = loadPackBitmap(pack.resources, pack.packageName, calPrefix + day);
                 if (calBmp != null) {
-                    return wrapScaled(hostRes, calBmp, cfg.getScaleFactor());
+                    return wrapFinal(hostRes, calBmp, cfg);
                 }
             }
         }
@@ -242,7 +247,7 @@ final class IconPackEngine {
         if (drawableName != null) {
             Bitmap bmp = loadPackBitmap(pack.resources, pack.packageName, drawableName);
             if (bmp != null) {
-                return wrapScaled(hostRes, bmp, cfg.getScaleFactor());
+                return wrapFinal(hostRes, bmp, cfg);
             }
         }
 
@@ -250,7 +255,7 @@ final class IconPackEngine {
         if (cfg.maskUnthemed && pack.hasFallbackMask() && fallbackOriginal != null) {
             Bitmap masked = composeFallbackIcon(pack, pkg, fallbackOriginal);
             if (masked != null) {
-                return wrapScaled(hostRes, masked, cfg.getScaleFactor());
+                return wrapFinal(hostRes, masked, cfg);
             }
         }
 
@@ -621,6 +626,146 @@ final class IconPackEngine {
         d.setBounds(0, 0, w, h);
         d.draw(c);
         return bmp;
+    }
+
+    private static Drawable wrapFinal(Resources hostRes, Bitmap src, IconPackConfig cfg) {
+        if (src == null) {
+            return null;
+        }
+        Bitmap shaped = src;
+        if (cfg.iconShape != IconPackConfig.SHAPE_ORIGINAL) {
+            Bitmap masked = applyShapeMask(
+                    src, cfg.iconShape, cfg.getShapeZoomFactor(), cfg.trimPadding);
+            if (masked != null) {
+                shaped = masked;
+            }
+        }
+        return wrapScaled(hostRes, shaped, cfg.getScaleFactor());
+    }
+
+    /**
+     * Clips any square, squircle, or padded icon bitmap into the chosen geometric shape
+     * with anti-aliased BitmapShader rendering and optional transparent-padding trim + fill zoom.
+     */
+    static Bitmap applyShapeMask(Bitmap src, int shape, float zoomFactor, boolean trimPadding) {
+        if (src == null || src.isRecycled() || shape == IconPackConfig.SHAPE_ORIGINAL) {
+            return src;
+        }
+        try {
+            final int size = 192;
+            Rect srcRect = trimPadding
+                    ? findOpaqueBounds(src)
+                    : new Rect(0, 0, src.getWidth(), src.getHeight());
+            int cropW = Math.max(1, srcRect.width());
+            int cropH = Math.max(1, srcRect.height());
+
+            // Center-crop to a square based on the larger opaque dimension so aspect ratio never distorts
+            int side = Math.max(cropW, cropH);
+            float cx = (srcRect.left + srcRect.right) * 0.5f;
+            float cy = (srcRect.top + srcRect.bottom) * 0.5f;
+
+            // Apply zoomFactor (>1 zooms in so rounded/squircle corners bleed cleanly past a Circle edge)
+            float zoom = Math.max(0.75f, Math.min(zoomFactor, 1.6f));
+            float drawScale = (size / (float) side) * zoom;
+
+            Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(out);
+
+            BitmapShader shader = new BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            Matrix matrix = new Matrix();
+            matrix.postTranslate(-cx, -cy);
+            matrix.postScale(drawScale, drawScale);
+            matrix.postTranslate(size * 0.5f, size * 0.5f);
+            shader.setLocalMatrix(matrix);
+
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            paint.setShader(shader);
+
+            Path path = buildShapePath(size, shape);
+            canvas.drawPath(path, paint);
+            return out;
+        } catch (Throwable ignored) {
+            return src;
+        }
+    }
+
+    private static Rect findOpaqueBounds(Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w <= 0 || h <= 0) {
+            return new Rect(0, 0, w, h);
+        }
+        int step = Math.max(1, Math.min(w, h) / 64);
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (int y = 0; y < h; y += step) {
+            for (int x = 0; x < w; x += step) {
+                int alpha = (bmp.getPixel(x, y) >>> 24) & 0xFF;
+                if (alpha > 20) {
+                    if (x < minX) minX = x;
+                    if (y < minY) minY = y;
+                    if (x > maxX) maxX = x;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) {
+            return new Rect(0, 0, w, h);
+        }
+        int right = Math.min(w, maxX + step);
+        int bottom = Math.min(h, maxY + step);
+        // Only trim if there is actually meaningful empty padding (>4%)
+        if ((right - minX) > w * 0.96f && (bottom - minY) > h * 0.96f) {
+            return new Rect(0, 0, w, h);
+        }
+        return new Rect(minX, minY, right, bottom);
+    }
+
+    private static Path buildShapePath(int size, int shape) {
+        Path p = new Path();
+        float s = (float) size;
+        float r = s * 0.5f;
+        switch (shape) {
+            case IconPackConfig.SHAPE_CIRCLE:
+                p.addCircle(r, r, r, Path.Direction.CW);
+                break;
+            case IconPackConfig.SHAPE_SQUIRCLE: {
+                // Smooth OneUI / ColorOS super-ellipse approximation
+                float k = s * 0.08f;
+                p.moveTo(r, 0f);
+                p.cubicTo(s - k, 0f, s, k, s, r);
+                p.cubicTo(s, s - k, s - k, s, r, s);
+                p.cubicTo(k, s, 0f, s - k, 0f, r);
+                p.cubicTo(0f, k, k, 0f, r, 0f);
+                p.close();
+                break;
+            }
+            case IconPackConfig.SHAPE_ROUNDED_SQUARE: {
+                float cr = s * 0.28f;
+                p.addRoundRect(new RectF(0f, 0f, s, s), cr, cr, Path.Direction.CW);
+                break;
+            }
+            case IconPackConfig.SHAPE_SQUARE: {
+                float cr = s * 0.10f;
+                p.addRoundRect(new RectF(0f, 0f, s, s), cr, cr, Path.Direction.CW);
+                break;
+            }
+            case IconPackConfig.SHAPE_TEARDROP: {
+                float big = s * 0.50f;
+                float small = s * 0.14f;
+                float[] radii = new float[] {
+                        big, big,
+                        big, big,
+                        small, small,
+                        big, big
+                };
+                p.addRoundRect(new RectF(0f, 0f, s, s), radii, Path.Direction.CW);
+                break;
+            }
+            default:
+                p.addRect(0f, 0f, s, s, Path.Direction.CW);
+                break;
+        }
+        return p;
     }
 
     private static Drawable wrapScaled(Resources hostRes, Bitmap src, float scaleFactor) {
