@@ -6,6 +6,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.LauncherActivityInfo;
 import android.database.ContentObserver;
@@ -13,6 +14,8 @@ import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -26,6 +29,11 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 final class Launcher3IconHook {
     private static final String ICON_PROVIDER_CLASS = "com.android.launcher3.icons.IconProvider";
     private static final String BASE_ICON_FACTORY_CLASS = "com.android.launcher3.icons.BaseIconFactory";
+    private static final String DEVICE_PROFILE_CLASS = "com.android.launcher3.DeviceProfile";
+    private static final String LAYOUT_HELPER_CLASS = "com.android.launcher3.HomeScreenLayoutHelper";
+    private static final String LAUNCHER_PREFS_FILE = "com.android.launcher3.prefs";
+    private static final String PREF_ICON_NEW_SIZE = "PREF_ICON_NEW_SIZE";
+    private static final String PREF_MIP_OWNS_ICON_SIZE = "mip_owns_icon_size";
 
     private static volatile IconPackConfig config = IconPackConfig.defaults();
     private static volatile boolean observerInstalled;
@@ -37,7 +45,70 @@ final class Launcher3IconHook {
         ClassLoader cl = lpparam.classLoader;
         hookIconProvider(cl);
         hookBaseIconFactory(cl);
+        hookIconSize(cl);
         XposedBridge.log(MainHook.TAG + ": Launcher3 icon hooks installed");
+    }
+
+    private static void hookIconSize(ClassLoader cl) {
+        Class<?> dpCls = XposedHelpers.findClassIfExists(DEVICE_PROFILE_CLASS, cl);
+        if (dpCls != null) {
+            XposedBridge.hookAllMethods(dpCls, "resetIconSize", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    IconPackConfig cfg = config;
+                    if (cfg == null || cfg.iconSizeDp <= 0 || param.thisObject == null) {
+                        return;
+                    }
+                    try {
+                        if (XposedHelpers.getBooleanField(param.thisObject, "isTablet")) {
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        XposedHelpers.setFloatField(param.thisObject, "mNewIconSize", (float) cfg.iconSizeDp);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        }
+
+        Class<?> helperCls = XposedHelpers.findClassIfExists(LAYOUT_HELPER_CLASS, cl);
+        if (helperCls != null) {
+            XposedBridge.hookAllMethods(helperCls, "layoutHomeScreen", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.args == null || param.args.length < 2
+                            || !(param.args[0] instanceof Context) || param.args[1] == null) {
+                        return;
+                    }
+                    Context ctx = (Context) param.args[0];
+                    ensureInitialized(ctx);
+                    IconPackConfig cfg = config;
+                    if (cfg == null || cfg.iconSizeDp <= 0) {
+                        return;
+                    }
+                    Object dp = param.args[1];
+                    try {
+                        if (XposedHelpers.getBooleanField(dp, "isTablet")) {
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    DisplayMetrics dm = null;
+                    try {
+                        dm = (DisplayMetrics) XposedHelpers.getObjectField(dp, "mMetrics");
+                    } catch (Throwable ignored) {
+                    }
+                    if (dm == null) {
+                        dm = ctx.getResources().getDisplayMetrics();
+                    }
+                    int px = Math.max(1, Math.round(
+                            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, cfg.iconSizeDp, dm)));
+                    XposedHelpers.setIntField(dp, "iconSizePx", px);
+                }
+            });
+        }
     }
 
     private static void hookIconProvider(ClassLoader cl) {
@@ -162,6 +233,7 @@ final class Launcher3IconHook {
         }
 
         config = IconPackConfig.loadRemote(appCtx);
+        syncLauncherIconSizePref(appCtx, config);
 
         try {
             appCtx.getContentResolver().registerContentObserver(
@@ -222,9 +294,35 @@ final class Launcher3IconHook {
             IconPackConfig next = IconPackConfig.loadRemote(ctx);
             IconPackConfig prev = config;
             config = next;
+            syncLauncherIconSizePref(ctx, next);
             if (prev == null || !prev.packPkg.equals(next.packPkg)
                     || prev.configVersion != next.configVersion) {
                 IconPackEngine.invalidateCache();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void syncLauncherIconSizePref(Context ctx, IconPackConfig cfg) {
+        if (ctx == null || cfg == null) {
+            return;
+        }
+        try {
+            SharedPreferences sp = ctx.getApplicationContext()
+                    .getSharedPreferences(LAUNCHER_PREFS_FILE, Context.MODE_PRIVATE);
+            if (cfg.iconSizeDp > 0) {
+                float cur = sp.getFloat(PREF_ICON_NEW_SIZE, -1f);
+                if (Math.abs(cur - cfg.iconSizeDp) > 0.01f || !sp.getBoolean(PREF_MIP_OWNS_ICON_SIZE, false)) {
+                    sp.edit()
+                            .putFloat(PREF_ICON_NEW_SIZE, (float) cfg.iconSizeDp)
+                            .putBoolean(PREF_MIP_OWNS_ICON_SIZE, true)
+                            .apply();
+                }
+            } else if (sp.getBoolean(PREF_MIP_OWNS_ICON_SIZE, false)) {
+                sp.edit()
+                        .remove(PREF_ICON_NEW_SIZE)
+                        .putBoolean(PREF_MIP_OWNS_ICON_SIZE, false)
+                        .apply();
             }
         } catch (Throwable ignored) {
         }
