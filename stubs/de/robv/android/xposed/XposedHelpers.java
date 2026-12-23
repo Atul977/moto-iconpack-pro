@@ -37,6 +37,8 @@ public final class XposedHelpers {
 
     public static void setIntField(Object obj, String fieldName, int value) {}
 
+    public static void setFloatField(Object obj, String fieldName, float value) {}
+
     public static Object callMethod(Object obj, String methodName, Object... args) {
         return null;
     }
