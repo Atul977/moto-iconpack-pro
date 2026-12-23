@@ -33,6 +33,7 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -80,6 +81,7 @@ public final class SettingsActivity extends Activity {
     private TextView shapeValue;
     private TextView shapeZoomValue;
     private TextView scaleValue;
+    private TextView iconSizeValue;
     private LinearLayout shapePreviewRow;
     private LinearLayout packsContainer;
     private LinearLayout appsContainer;
@@ -271,6 +273,16 @@ public final class SettingsActivity extends Activity {
                 config.iconScalePct + "%",
                 scaleValue,
                 this::showScaleDialog));
+
+        optsCard.addView(divider());
+
+        iconSizeValue = new TextView(this);
+        optsCard.addView(valueRow(
+                "Launcher icon size",
+                "Manually shrink or enlarge icons (home, folders & drawer)",
+                formatIconSizeLabel(config.iconSizeDp),
+                iconSizeValue,
+                this::showIconSizeDialog));
 
         // Per-App Override
         root.addView(sectionHeader("PER-APP ICON OVERRIDE"));
@@ -939,6 +951,172 @@ public final class SettingsActivity extends Activity {
                     scaleValue.setText(config.iconScalePct + "%");
                     d.dismiss();
                 })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private String formatIconSizeLabel(int iconSizeDp) {
+        return iconSizeDp <= 0 ? "Default" : (iconSizeDp + " dp");
+    }
+
+    private void showIconSizeDialog() {
+        final int minDp = IconPackConfig.MIN_ICON_SIZE_DP;
+        final int maxDp = IconPackConfig.MAX_ICON_SIZE_DP;
+        final int[] selectedDp = new int[] { config.iconSizeDp };
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(14), dp(20), dp(6));
+
+        TextView valueLabel = new TextView(this);
+        valueLabel.setTextColor(COLOR_TEXT);
+        valueLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        valueLabel.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        valueLabel.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.addView(valueLabel);
+
+        TextView hintLabel = new TextView(this);
+        hintLabel.setTextColor(COLOR_MUTED);
+        hintLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        hintLabel.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = dp(4);
+        hintLp.bottomMargin = dp(14);
+        root.addView(hintLabel, hintLp);
+
+        LinearLayout sliderRow = new LinearLayout(this);
+        sliderRow.setOrientation(LinearLayout.HORIZONTAL);
+        sliderRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView minusBtn = new TextView(this);
+        minusBtn.setText("−");
+        minusBtn.setTextColor(COLOR_TEXT);
+        minusBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        minusBtn.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        minusBtn.setGravity(Gravity.CENTER);
+        minusBtn.setBackground(roundRect(COLOR_CARD_ALT, dp(10)));
+        sliderRow.addView(minusBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
+
+        SeekBar seekBar = new SeekBar(this);
+        seekBar.setMax(maxDp - minDp);
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        seekLp.leftMargin = dp(8);
+        seekLp.rightMargin = dp(8);
+        sliderRow.addView(seekBar, seekLp);
+
+        TextView plusBtn = new TextView(this);
+        plusBtn.setText("+");
+        plusBtn.setTextColor(COLOR_TEXT);
+        plusBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        plusBtn.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        plusBtn.setGravity(Gravity.CENTER);
+        plusBtn.setBackground(roundRect(COLOR_CARD_ALT, dp(10)));
+        sliderRow.addView(plusBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
+
+        root.addView(sliderRow);
+
+        LinearLayout presetsRow = new LinearLayout(this);
+        presetsRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams presetsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        presetsLp.topMargin = dp(14);
+        root.addView(presetsRow, presetsLp);
+
+        final int[] presetValues = new int[] { 0, 36, 46, 56, 68 };
+        final TextView[] presetChips = new TextView[presetValues.length];
+        final boolean[] programmatic = new boolean[] { false };
+
+        Runnable refreshUi = () -> {
+            int cur = selectedDp[0];
+            if (cur <= 0) {
+                valueLabel.setText("Launcher default");
+                hintLabel.setText("Uses Motorola Home settings (Small / Medium / Large)");
+                programmatic[0] = true;
+                seekBar.setProgress(59 - minDp);
+                programmatic[0] = false;
+            } else {
+                valueLabel.setText(cur + " dp");
+                hintLabel.setText("Custom grid size (" + minDp + "–" + maxDp + " dp) for home, folders & drawer");
+                programmatic[0] = true;
+                seekBar.setProgress(Math.max(0, Math.min(maxDp - minDp, cur - minDp)));
+                programmatic[0] = false;
+            }
+            for (int i = 0; i < presetValues.length; i++) {
+                boolean active = presetValues[i] == cur;
+                presetChips[i].setBackground(roundRect(active ? COLOR_ACCENT : COLOR_CARD_ALT, dp(10)));
+                presetChips[i].setTextColor(active ? Color.WHITE : COLOR_TEXT);
+            }
+        };
+
+        for (int i = 0; i < presetValues.length; i++) {
+            final int val = presetValues[i];
+            TextView chip = new TextView(this);
+            chip.setText(val == 0 ? "Default" : (val + "dp"));
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            chip.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(4), dp(8), dp(4), dp(8));
+            chip.setOnClickListener(v -> {
+                selectedDp[0] = val;
+                refreshUi.run();
+            });
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) chipLp.leftMargin = dp(6);
+            presetsRow.addView(chip, chipLp);
+            presetChips[i] = chip;
+        }
+
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (!fromUser || programmatic[0]) return;
+                selectedDp[0] = minDp + progress;
+                refreshUi.run();
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar sb) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar sb) {
+            }
+        });
+
+        minusBtn.setOnClickListener(v -> {
+            int base = selectedDp[0] <= 0 ? 59 : selectedDp[0];
+            selectedDp[0] = Math.max(minDp, base - 1);
+            refreshUi.run();
+        });
+
+        plusBtn.setOnClickListener(v -> {
+            int base = selectedDp[0] <= 0 ? 59 : selectedDp[0];
+            selectedDp[0] = Math.min(maxDp, base + 1);
+            refreshUi.run();
+        });
+
+        refreshUi.run();
+
+        Runnable persistSelection = () -> {
+            IconPackConfig.prefs(this).edit()
+                    .putInt(IconPackConfig.KEY_ICON_SIZE_DP, selectedDp[0])
+                    .apply();
+            config = IconPackConfig.loadLocal(this);
+            IconPackConfig.bumpVersionAndNotify(this);
+            broadcastChanged();
+            iconSizeValue.setText(formatIconSizeLabel(config.iconSizeDp));
+        };
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Launcher icon size")
+                .setView(root)
+                .setPositiveButton("Apply", (d, w) -> {
+                    persistSelection.run();
+                    applyAndPromptRestart();
+                })
+                .setNeutralButton("Save", (d, w) -> persistSelection.run())
                 .setNegativeButton("Cancel", null)
                 .show();
     }
