@@ -28,6 +28,7 @@ final class IconPackConfig {
     static final String KEY_PRESERVE_SHAPE = "preserve_shape";
     static final String KEY_DYNAMIC_CALENDAR = "dynamic_calendar";
     static final String KEY_ICON_SCALE_PCT = "icon_scale_pct";
+    static final String KEY_ICON_SIZE_DP = "icon_size_dp";
     static final String KEY_ICON_SHAPE = "icon_shape";
     static final String KEY_SHAPE_ZOOM_PCT = "shape_zoom_pct";
     static final String KEY_TRIM_PADDING = "trim_padding";
@@ -42,11 +43,15 @@ final class IconPackConfig {
     static final int SHAPE_SQUARE = 4;
     static final int SHAPE_TEARDROP = 5;
 
+    static final int MIN_ICON_SIZE_DP = 24;
+    static final int MAX_ICON_SIZE_DP = 90;
+
     final String packPkg;
     final boolean maskUnthemed;
     final boolean preserveShape;
     final boolean dynamicCalendar;
     final int iconScalePct;
+    final int iconSizeDp;
     final int iconShape;
     final int shapeZoomPct;
     final boolean trimPadding;
@@ -59,6 +64,7 @@ final class IconPackConfig {
             boolean preserveShape,
             boolean dynamicCalendar,
             int iconScalePct,
+            int iconSizeDp,
             int iconShape,
             int shapeZoomPct,
             boolean trimPadding,
@@ -69,6 +75,7 @@ final class IconPackConfig {
         this.preserveShape = preserveShape;
         this.dynamicCalendar = dynamicCalendar;
         this.iconScalePct = clamp(iconScalePct, 70, 140);
+        this.iconSizeDp = iconSizeDp <= 0 ? 0 : clamp(iconSizeDp, MIN_ICON_SIZE_DP, MAX_ICON_SIZE_DP);
         this.iconShape = iconShape;
         this.shapeZoomPct = clamp(shapeZoomPct, 85, 145);
         this.trimPadding = trimPadding;
@@ -80,7 +87,7 @@ final class IconPackConfig {
 
     static IconPackConfig defaults() {
         return new IconPackConfig(
-                "", true, true, true, 100, SHAPE_ORIGINAL, 110, true, 1L, Collections.emptyMap());
+                "", true, true, true, 100, 0, SHAPE_ORIGINAL, 110, true, 1L, Collections.emptyMap());
     }
 
     boolean isEnabled() {
@@ -135,6 +142,7 @@ final class IconPackConfig {
                 sp.getBoolean(KEY_PRESERVE_SHAPE, true),
                 sp.getBoolean(KEY_DYNAMIC_CALENDAR, true),
                 sp.getInt(KEY_ICON_SCALE_PCT, 100),
+                sp.getInt(KEY_ICON_SIZE_DP, 0),
                 sp.getInt(KEY_ICON_SHAPE, SHAPE_ORIGINAL),
                 sp.getInt(KEY_SHAPE_ZOOM_PCT, 110),
                 sp.getBoolean(KEY_TRIM_PADDING, true),
@@ -169,6 +177,7 @@ final class IconPackConfig {
                             e.getBoolean(KEY_PRESERVE_SHAPE, true),
                             e.getBoolean(KEY_DYNAMIC_CALENDAR, true),
                             e.getInt(KEY_ICON_SCALE_PCT, 100),
+                            e.getInt(KEY_ICON_SIZE_DP, 0),
                             e.getInt(KEY_ICON_SHAPE, SHAPE_ORIGINAL),
                             e.getInt(KEY_SHAPE_ZOOM_PCT, 110),
                             e.getBoolean(KEY_TRIM_PADDING, true),
